@@ -1,0 +1,12 @@
+{
+  "images": [
+    {
+      "filename": "char_v1_walk_left_1.png",
+      "idiom": "universal"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

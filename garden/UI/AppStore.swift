@@ -1,0 +1,122 @@
+//
+//  AppStore.swift
+//  garden
+//
+//  App-level routing and session state.
+//
+
+import Foundation
+import Combine
+
+/// Controls top-level navigation and holds lightweight session data.
+final class AppStore: ObservableObject {
+
+    // MARK: - Route
+
+    enum Route: Equatable {
+        case onboarding
+        case createGarden
+        case joinGarden
+        case pairing
+        case main
+    }
+
+    @Published var route: Route = .onboarding
+
+    // MARK: - Garden Metadata
+
+    @Published var gardenName: String = ""
+    @Published var inviteCode: String = ""
+    @Published var partnerCode: String = ""
+
+    // MARK: - Seed Selection
+
+    /// Currently selected seed type id passed into GardenScene.
+    @Published var selectedSeedId: String = PlantCatalog.strawberry.id
+
+    // MARK: - Inventory
+
+    /// Harvested items and crafted goods keyed by item id.
+    @Published var inventory: [String: Int] = [
+        "strawberry_seed": 5,
+        "carrot_seed": 3,
+        "tulip_seed": 2
+    ]
+
+    // MARK: - Gifts
+
+    /// Gifts received from partner (unclaimed first, then claimed).
+    @Published var giftsInbox: [GiftInstance] = []
+
+    /// Gifts the player has sent.
+    @Published var sentGifts: [GiftInstance] = []
+
+    // MARK: - Inventory Helpers
+
+    /// Number of harvested tulips the player currently holds.
+    var tulipCount: Int { inventory["tulip", default: 0] }
+
+    /// Whether the player can afford a bouquet (costs 3 tulips).
+    var canSendBouquet: Bool { tulipCount >= GiftCatalog.bouquetCostTulips }
+
+    /// Add harvested items to inventory.
+    func addItem(_ itemId: String, count: Int = 1) {
+        inventory[itemId, default: 0] += count
+    }
+
+    /// Remove items from inventory. Returns false if insufficient.
+    @discardableResult
+    func removeItem(_ itemId: String, count: Int = 1) -> Bool {
+        let current = inventory[itemId, default: 0]
+        guard current >= count else { return false }
+        inventory[itemId] = current - count
+        if inventory[itemId] == 0 { inventory[itemId] = nil }
+        return true
+    }
+
+    // MARK: - Gift Actions
+
+    /// Craft and send a bouquet to the partner. Returns the gift or nil if cannot afford.
+    func sendBouquet(message: String?, wrappingStyle: String?) -> GiftInstance? {
+        guard removeItem("tulip", count: GiftCatalog.bouquetCostTulips) else { return nil }
+
+        let gift = GiftInstance(
+            giftId: UUID().uuidString,
+            fromUserId: "me",
+            type: "bouquet",
+            message: message,
+            wrappingStyle: wrappingStyle,
+            createdAt: .now,
+            claimedAt: nil,
+            tileIndex: nil
+        )
+
+        sentGifts.append(gift)
+        return gift
+    }
+
+    /// Receive a gift into the inbox (called when partner sends one, or for local testing).
+    func receiveGift(_ gift: GiftInstance) {
+        giftsInbox.insert(gift, at: 0) // newest first
+    }
+
+    /// Mark an inbox gift as claimed.
+    func claimGift(giftId: String) {
+        if let idx = giftsInbox.firstIndex(where: { $0.giftId == giftId }) {
+            giftsInbox[idx].claimedAt = .now
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Generate a short random invite code (local mock).
+    func generateInviteCode() {
+        let chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        inviteCode = String((0..<6).map { _ in chars.randomElement()! })
+    }
+
+    /// Whether the user has "paired" (partner code entered).
+    var isPaired: Bool {
+        !partnerCode.isEmpty
+    }
+}
