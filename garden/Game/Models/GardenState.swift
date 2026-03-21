@@ -16,6 +16,16 @@ enum GardenGrid {
     static let tileSize: CGFloat = 24
     /// Total number of cells in the grid.
     static var count: Int { width * height }
+
+    /// Scale factor: points per source pixel (tileSize / 16px base tile).
+    static let pointsPerPixel: CGFloat = tileSize / 16.0
+
+    /// Compute the display size for a sprite given its source pixel dimensions.
+    /// Use this for all new sprites to keep a consistent pixel-art scale.
+    static func spriteSize(pixelWidth: CGFloat, pixelHeight: CGFloat) -> CGSize {
+        CGSize(width: pixelWidth * pointsPerPixel,
+               height: pixelHeight * pointsPerPixel)
+    }
 }
 
 // MARK: - BaseTile
@@ -144,8 +154,8 @@ struct GardenState: Codable {
     // Shorthand aliases for readability.
     private typealias T = BaseTile
 
-    /// The hand-designed 14×10 island garden layout.
-    /// Large irregular soil plot covering most of the island interior.
+    /// The hand-designed 14×10 forest clearing garden layout (Cats & Soup style).
+    /// A bright grass clearing with a large irregular soil plot, surrounded by dense forest.
     private static let starterLayout: [[BaseTile]] = [
         //  0       1       2       3       4       5       6       7       8       9       10      11      12      13
         [.water, .water, .water, .water, .water, .water, .water, .water, .water, .water, .water, .water, .water, .water],  // row 0

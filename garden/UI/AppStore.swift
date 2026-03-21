@@ -11,6 +11,23 @@ import Combine
 /// Controls top-level navigation and holds lightweight session data.
 final class AppStore: ObservableObject {
 
+    // MARK: - Onboarding
+
+    enum OnboardingStep: Int, CaseIterable, Equatable {
+        case welcome
+        case nameGarden
+        case firstPlotReveal
+        case guidedPlanting
+        case acceleratedGrowth
+        case harvestTutorial
+        case bouquetGoal
+        case partnerInvite
+        case transitionHome
+
+        var progressIndex: Int { rawValue + 1 }
+        var totalCount: Int { Self.allCases.count }
+    }
+
     // MARK: - Route
 
     enum Route: Equatable {
@@ -22,6 +39,8 @@ final class AppStore: ObservableObject {
     }
 
     @Published var route: Route = .onboarding
+    @Published var onboardingStep: OnboardingStep = .welcome
+    @Published var hasCompletedOnboarding: Bool = false
 
     // MARK: - Garden Metadata
 
@@ -118,5 +137,15 @@ final class AppStore: ObservableObject {
     /// Whether the user has "paired" (partner code entered).
     var isPaired: Bool {
         !partnerCode.isEmpty
+    }
+
+    func advanceOnboarding() {
+        guard let next = OnboardingStep(rawValue: onboardingStep.rawValue + 1) else { return }
+        onboardingStep = next
+    }
+
+    func completeOnboarding() {
+        hasCompletedOnboarding = true
+        route = .main
     }
 }

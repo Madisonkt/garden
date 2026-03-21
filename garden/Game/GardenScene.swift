@@ -10,6 +10,13 @@ import WidgetKit
 
 final class GardenScene: SKScene {
 
+    enum TutorialPhase {
+        case reveal
+        case planting
+        case growth
+        case harvest
+    }
+
     // MARK: - Grid Config
 
     private let gridWidth  = GardenGrid.width
@@ -26,10 +33,23 @@ final class GardenScene: SKScene {
 
     /// Callback fired when a gift is claimed (passes the gift instance for toast display).
     var onGiftClaimed: ((GiftInstance) -> Void)?
+    var onTutorialPlantPlaced: (() -> Void)?
+    var onTutorialPlantReady: (() -> Void)?
+    var onTutorialHarvested: (() -> Void)?
+    var onHarvestedItem: ((String, Int) -> Void)?
 
     private var baseTiles: [BaseTile] = []
     private var characterIndex: Int = 0
     private var partnerIndex: Int = 0
+    private var hasMovedToView = false
+
+    // MARK: - Onboarding Mode
+
+    private let tutorialPlotIndex = 6 * GardenGrid.width + 7
+    private var isOnboardingMode = false
+    private var tutorialPhase: TutorialPhase = .reveal
+    private var tutorialPlantReadyNotified = false
+    private var growthAcceleration: Double = 1.0
 
     // MARK: - Character Animation
 
@@ -42,12 +62,7 @@ final class GardenScene: SKScene {
 
     private var chickens: [ChickenAnimator] = []
 
-    // MARK: - Tilling
 
-    /// Set of tile indices that have been tilled (soil must be tilled before planting).
-    private var tilledIndices: Set<Int> = []
-    /// SKSpriteNode overlays for tilled dirt textures.
-    private var tilledNodesByIndex: [Int: SKSpriteNode] = [:]
 
     // MARK: - Planting & Inventory (MVP)
 
@@ -61,6 +76,7 @@ final class GardenScene: SKScene {
     private var plantNodesByIndex: [Int: SKSpriteNode] = [:]
 
     private var growthTimer: Timer?
+    private var hasInitializedScene = false
 
     // MARK: - Gifts (MVP)
 
@@ -73,7 +89,7 @@ final class GardenScene: SKScene {
     // MARK: - Node Layers
 
     private let tileLayer      = SKNode()
-    private let tilledLayer    = SKNode()
+
     private let plantLayer     = SKNode()
     private let characterLayer = SKNode()
     private let giftLayer      = SKNode()
@@ -81,32 +97,95 @@ final class GardenScene: SKScene {
     // MARK: - Scene Lifecycle
 
     override func didMove(to view: SKView) {
-        // Water color background to match the Sprout Lands water tiles
-        backgroundColor = UIColor(red: 156/255, green: 213/255, blue: 194/255, alpha: 1)
+        hasMovedToView = true
+        // Deep forest green background – Cats & Soup style forest clearing
+        backgroundColor = UIColor(red: 30/255, green: 65/255, blue: 14/255, alpha: 1)
         view.shouldCullNonVisibleNodes = true
 
-        addChild(tileLayer)
-        addChild(tilledLayer)
-        addChild(plantLayer)
-        addChild(characterLayer)
-        addChild(giftLayer)
+        guard !hasInitializedScene else {
+            refreshPlantVisuals()
+            if !isOnboardingMode {
+                refreshGiftVisuals()
+            }
+            return
+        }
+
+        if tileLayer.parent !== self {
+            tileLayer.removeFromParent()
+            addChild(tileLayer)
+        }
+        if plantLayer.parent !== self {
+            plantLayer.removeFromParent()
+            addChild(plantLayer)
+        }
+        if characterLayer.parent !== self {
+            characterLayer.removeFromParent()
+            addChild(characterLayer)
+        }
+        if giftLayer.parent !== self {
+            giftLayer.removeFromParent()
+            addChild(giftLayer)
+        }
+
+        hasInitializedScene = true
 
         loadStarterLayout()
         buildGarden()
-        buildChickens()
+        if !isOnboardingMode {
+            buildChickens()
+        }
         startGrowthTimer()
 
-        spawnTestGift()        // for testing
-        refreshGiftVisuals()
+        if !isOnboardingMode {
+            spawnTestGift()        // for testing
+            refreshGiftVisuals()
+        }
         refreshPlantVisuals()
 
         pushWidgetSnapshot()   // initial snapshot
+    }
+
+    func configureOnboarding(for step: AppStore.OnboardingStep) {
+        isOnboardingMode = true
+        selectedSeedId = PlantCatalog.tulip.id
+
+        switch step {
+        case .firstPlotReveal:
+            tutorialPhase = .reveal
+            growthAcceleration = 1.0
+            tutorialPlantReadyNotified = false
+        case .guidedPlanting:
+            tutorialPhase = .planting
+            growthAcceleration = 1.0
+            tutorialPlantReadyNotified = false
+        case .acceleratedGrowth:
+            tutorialPhase = .growth
+            growthAcceleration = 12.0
+            tutorialPlantReadyNotified = false
+        case .harvestTutorial:
+            tutorialPhase = .harvest
+            growthAcceleration = 12.0
+        default:
+            growthAcceleration = 1.0
+            tutorialPlantReadyNotified = false
+        }
+
+        guard hasMovedToView else { return }
+
+        if baseTiles.isEmpty || baseTiles[tutorialPlotIndex] != .soil {
+            loadStarterLayout()
+            buildGarden()
+            refreshGiftVisuals()
+        }
+
+        refreshPlantVisuals()
     }
 
     override func willMove(from view: SKView) {
         super.willMove(from: view)
         growthTimer?.invalidate()
         growthTimer = nil
+        hasInitializedScene = false
     }
 
     private func startGrowthTimer() {
@@ -123,8 +202,8 @@ final class GardenScene: SKScene {
         for (index, plant) in plantsByIndex {
             guard let type = PlantCatalog.type(for: plant.plantTypeId) else { continue }
 
-            let stage = growthStageIndex(plantedAt: plant.plantedAt, now: now, type: type)
-            let textureName = type.spriteNames[stage]
+            let stage = growthStage(for: plant, type: type, now: now)
+            let textureName = textureName(for: plant, type: type, stage: stage)
 
             if let node = plantNodesByIndex[index] {
                 // Only swap texture if changed (cheap optimisation)
@@ -145,6 +224,16 @@ final class GardenScene: SKScene {
         for removedIndex in existing.subtracting(current) {
             plantNodesByIndex[removedIndex]?.removeFromParent()
             plantNodesByIndex[removedIndex] = nil
+        }
+
+        if isOnboardingMode,
+           tutorialPhase == .growth,
+           let plant = plantsByIndex[tutorialPlotIndex],
+           let type = PlantCatalog.type(for: plant.plantTypeId),
+           isPlantMature(plant, type: type, now: now),
+           !tutorialPlantReadyNotified {
+            tutorialPlantReadyNotified = true
+            onTutorialPlantReady?()
         }
     }
 
@@ -208,6 +297,20 @@ final class GardenScene: SKScene {
 
     /// Loads the designed tile layout from the current garden state.
     private func loadStarterLayout() {
+        if isOnboardingMode {
+            baseTiles = Self.onboardingLayout()
+            characterIndex = idx(x: 6, y: 6)
+            partnerIndex = idx(x: 8, y: 6)
+            plantsByIndex = [:]
+            giftsByIndex = [:]
+            inventory = [:]
+            plantNodesByIndex.values.forEach { $0.removeFromParent() }
+            plantNodesByIndex.removeAll()
+            giftNodesByIndex.values.forEach { $0.removeFromParent() }
+            giftNodesByIndex.removeAll()
+            return
+        }
+
         let state = store.state
         baseTiles      = state.baseTiles
         characterIndex = state.characterIndex ?? idx(x: 6, y: 4)
@@ -219,6 +322,19 @@ final class GardenScene: SKScene {
     private func buildGarden() {
         buildBaseTiles()
         buildCharacter()
+    }
+
+    private static func onboardingLayout() -> [BaseTile] {
+        var tiles = Array(repeating: BaseTile.water, count: GardenGrid.count)
+
+        for row in 2...7 {
+            for col in 4...10 {
+                tiles[row * GardenGrid.width + col] = .grass
+            }
+        }
+
+        tiles[6 * GardenGrid.width + 7] = .soil
+        return tiles
     }
 
     // MARK: - Grass Autotile
@@ -310,16 +426,49 @@ final class GardenScene: SKScene {
             let pos = positionFor(x: x, y: y)
 
             if tileType == .water {
-                // Water tile
-                let tex = SKTexture(imageNamed: "tile_water_0")
-                tex.filteringMode = .nearest
-                let sprite = SKSpriteNode(texture: tex)
-                sprite.size = CGSize(width: tileSize, height: tileSize)
-                sprite.position = pos
-                sprite.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-                sprite.zPosition = 0
-                sprite.name = "tile_\(index)"
-                tileLayer.addChild(sprite)
+                let col = x, row = y
+
+                // Forest background – dark green base tile with subtle colour variation
+                let forestBaseColors: [UIColor] = [
+                    UIColor(red: 28/255, green: 62/255, blue: 12/255, alpha: 1),
+                    UIColor(red: 32/255, green: 70/255, blue: 15/255, alpha: 1),
+                    UIColor(red: 25/255, green: 57/255, blue: 11/255, alpha: 1),
+                    UIColor(red: 30/255, green: 67/255, blue: 13/255, alpha: 1),
+                ]
+                let bgColorIdx = (col * 3 + row * 7) % forestBaseColors.count
+                let bgTile = SKSpriteNode(color: forestBaseColors[bgColorIdx],
+                                         size: CGSize(width: tileSize, height: tileSize))
+                bgTile.position = pos
+                bgTile.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+                bgTile.zPosition = 0
+                bgTile.name = "tile_\(index)"
+                tileLayer.addChild(bgTile)
+
+                // Tree canopy overlay – dense forest feel (≈70 % coverage)
+                let treeHash = (col * 17 + row * 11 + (col + row) * 3) % 10
+                if treeHash < 7 {
+                    let treeTex = SKTexture(imageNamed: "tile_bush_0")
+                    treeTex.filteringMode = .nearest
+                    let treeSprite = SKSpriteNode(texture: treeTex)
+
+                    let sizeMults: [CGFloat] = [0.90, 1.00, 0.85, 0.95, 1.05]
+                    let sizeMult = sizeMults[treeHash % sizeMults.count]
+                    treeSprite.size = CGSize(width: tileSize * sizeMult, height: tileSize * sizeMult)
+
+                    let treeTints: [UIColor] = [
+                        UIColor(red: 38/255, green: 88/255, blue: 18/255, alpha: 1),
+                        UIColor(red: 45/255, green: 100/255, blue: 22/255, alpha: 1),
+                        UIColor(red: 33/255, green: 78/255, blue: 15/255, alpha: 1),
+                        UIColor(red: 42/255, green: 95/255, blue: 20/255, alpha: 1),
+                    ]
+                    treeSprite.color = treeTints[treeHash % treeTints.count]
+                    treeSprite.colorBlendFactor = 0.55
+
+                    treeSprite.position = pos
+                    treeSprite.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+                    treeSprite.zPosition = 0.2
+                    tileLayer.addChild(treeSprite)
+                }
             } else {
                 // Land tile: grass autotile base with proper edges
                 let grassName = grassTextureName(at: index)
@@ -335,7 +484,7 @@ final class GardenScene: SKScene {
 
                 // Soil: autotiled overlay on top of grass
                 if tileType == .soil {
-                    let soilName = soilTextureName(at: index)
+                    let soilName = isOnboardingMode ? "soil_tile" : soilTextureName(at: index)
                     let soilTex = SKTexture(imageNamed: soilName)
                     soilTex.filteringMode = .nearest
                     let soilSprite = SKSpriteNode(texture: soilTex)
@@ -360,6 +509,8 @@ final class GardenScene: SKScene {
     }
 
     private func buildCharacter() {
+        characterLayer.removeAllChildren()
+
         // Player character — animated sprite sized to tile grid
         let (x1, y1) = xy(index: characterIndex)
         let pos1 = positionFor(x: x1, y: y1)
@@ -369,6 +520,11 @@ final class GardenScene: SKScene {
         let animator = CharacterAnimator(sprite: playerSprite, variant: .player)
         animator.playIdle()
         playerAnimator = animator
+
+        guard !isOnboardingMode else {
+            partnerAnimator = nil
+            return
+        }
 
         // Partner character — animated with premium variant 1
         let (x2, y2) = xy(index: partnerIndex)
@@ -462,12 +618,14 @@ final class GardenScene: SKScene {
         let location = touch.location(in: self)
         let nodesHere = nodes(at: location)
 
-        // 1️⃣ Gift tap (highest priority)
-        for node in nodesHere {
-            if let name = node.name, name.starts(with: "gift_") {
-                if let index = Int(name.replacingOccurrences(of: "gift_", with: "")) {
-                    handleGiftClaim(at: index)
-                    return
+        if !isOnboardingMode {
+            // 1️⃣ Gift tap (highest priority)
+            for node in nodesHere {
+                if let name = node.name, name.starts(with: "gift_") {
+                    if let index = Int(name.replacingOccurrences(of: "gift_", with: "")) {
+                        handleGiftClaim(at: index)
+                        return
+                    }
                 }
             }
         }
@@ -494,12 +652,18 @@ final class GardenScene: SKScene {
     }
 
     private func handlePlantTap(index: Int) {
+        if isOnboardingMode {
+            guard index == tutorialPlotIndex,
+                  tutorialPhase == .harvest
+            else { return }
+        }
+
         guard let plant = plantsByIndex[index],
               let type = PlantCatalog.type(for: plant.plantTypeId)
         else { return }
 
         let now = Date()
-        if isMature(plantedAt: plant.plantedAt, now: now, type: type) {
+        if isPlantMature(plant, type: type, now: now) {
             handleHarvest(at: index)
         } else {
             // Optional: show a tiny "still growing" feedback later
@@ -508,35 +672,23 @@ final class GardenScene: SKScene {
     }
 
     private func handleTileTap(index: Int) {
+        if isOnboardingMode {
+            guard tutorialPhase == .planting, index == tutorialPlotIndex else { return }
+        }
+
         let tile = baseTiles[index]
 
         switch tile {
         case .soil:
-            if tilledIndices.contains(index) {
-                // Already tilled — walk + plant
-                let adjacent = adjacentIndex(to: index, from: characterIndex)
-                walkCharacter(to: adjacent) { [weak self] in
-                    guard let self else { return }
-                    let dir = CharacterAnimator.direction(
-                        from: self.positionFor(xy: self.characterIndex),
-                        to: self.positionFor(xy: index)
-                    )
-                    self.playerAnimator?.playPlant(direction: dir) {
-                        self.handlePlant(at: index)
-                    }
-                }
-            } else {
-                // Not yet tilled — walk + hoe animation → till the soil
-                let adjacent = adjacentIndex(to: index, from: characterIndex)
-                walkCharacter(to: adjacent) { [weak self] in
-                    guard let self else { return }
-                    let dir = CharacterAnimator.direction(
-                        from: self.positionFor(xy: self.characterIndex),
-                        to: self.positionFor(xy: index)
-                    )
-                    self.playerAnimator?.playPlant(direction: dir) {
-                        self.tillSoil(at: index)
-                    }
+            let adjacent = adjacentIndex(to: index, from: characterIndex)
+            walkCharacter(to: adjacent) { [weak self] in
+                guard let self else { return }
+                let dir = CharacterAnimator.direction(
+                    from: self.positionFor(xy: self.characterIndex),
+                    to: self.positionFor(xy: index)
+                )
+                self.playerAnimator?.playPlant(direction: dir) {
+                    self.handlePlant(at: index)
                 }
             }
         default:
@@ -580,111 +732,52 @@ final class GardenScene: SKScene {
 
     /// Update the currently selected seed type.
     func setSelectedSeed(id: String) {
+        if isOnboardingMode {
+            selectedSeedId = PlantCatalog.tulip.id
+            return
+        }
         selectedSeedId = id
     }
 
     // MARK: - Gameplay Hooks
 
-    // MARK: - Tilling
-
-    /// Mark a soil tile as tilled and show the tilled dirt overlay.
-    private func tillSoil(at index: Int) {
-        guard baseTiles[index] == .soil else { return }
-        guard !tilledIndices.contains(index) else { return }
-
-        tilledIndices.insert(index)
-        refreshTilledVisuals()
-        print("🪓 Tilled soil at \(index)")
-    }
-
-    // MARK: - Tilled Dirt Autotile
-
-    private static let tilledFillVariants = [
-        "tilled_fill_0", "tilled_fill_1", "tilled_fill_2",
-        "tilled_fill_3", "tilled_fill_4", "tilled_fill_5"
-    ]
-
-    /// Whether a given cell is tilled.
-    private func isTilled(col: Int, row: Int) -> Bool {
-        guard col >= 0, col < gridWidth, row >= 0, row < gridHeight else { return false }
-        return tilledIndices.contains(row * gridWidth + col)
-    }
-
-    /// Pick the correct tilled dirt texture based on the soil patch shape.
-    /// Edges/corners appear where the soil borders non-soil tiles (grass, water, etc.),
-    /// not based on neighbouring tilled status.
-    private func tilledTextureName(at index: Int) -> String {
-        let (col, row) = xy(index: index)
-
-        // Check if neighbours are soil — edges go where soil meets non-soil
-        let t = isSoil(col: col, row: row - 1)
-        let r = isSoil(col: col + 1, row: row)
-        let b = isSoil(col: col, row: row + 1)
-        let l = isSoil(col: col - 1, row: row)
-
-        if t && r && b && l {
-            return Self.tilledFillVariants[index % Self.tilledFillVariants.count]
-        }
-
-        if !t && !l { return "tilled_edge_tl" }
-        if !t && !r { return "tilled_edge_tr" }
-        if !b && !l { return "tilled_edge_bl" }
-        if !b && !r { return "tilled_edge_br" }
-
-        if !t { return "tilled_edge_t" }
-        if !r { return "tilled_edge_r" }
-        if !b { return "tilled_edge_b" }
-        if !l { return "tilled_edge_l" }
-
-        return "tilled_fill_0"
-    }
-
-    /// Rebuild tilled dirt overlays for all tilled tiles (and their neighbours).
-    private func refreshTilledVisuals() {
-        // Remove all existing tilled overlays and rebuild
-        for (_, node) in tilledNodesByIndex {
-            node.removeFromParent()
-        }
-        tilledNodesByIndex.removeAll()
-
-        for index in tilledIndices {
-            let texName = tilledTextureName(at: index)
-            let tex = SKTexture(imageNamed: texName)
-            tex.filteringMode = .nearest
-
-            let (x, y) = xy(index: index)
-            let pos = positionFor(x: x, y: y)
-
-            let node = SKSpriteNode(texture: tex)
-            node.size = CGSize(width: tileSize, height: tileSize)
-            node.position = pos
-            node.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            node.zPosition = 0.75  // above soil (0.5), below plants (2)
-
-            tilledLayer.addChild(node)
-            tilledNodesByIndex[index] = node
-        }
-    }
-
     func handlePlant(at index: Int) {
-        // Only plant on tilled soil
-        guard baseTiles[index] == .soil, tilledIndices.contains(index) else { return }
+        if isOnboardingMode {
+            guard tutorialPhase == .planting, index == tutorialPlotIndex else { return }
+        }
+
+        guard baseTiles[index] == .soil else { return }
 
         // If already planted, do nothing (tap plant node to harvest later)
         guard plantsByIndex[index] == nil else { return }
 
         // Plant whatever seed is currently selected
-        let seedId = PlantCatalog.type(for: selectedSeedId) != nil ? selectedSeedId : PlantCatalog.strawberry.id
+        let seedId: String
+        if isOnboardingMode {
+            seedId = PlantCatalog.tulip.id
+        } else {
+            seedId = PlantCatalog.type(for: selectedSeedId) != nil ? selectedSeedId : PlantCatalog.strawberry.id
+        }
+
         let newPlant = PlantInstance(plantTypeId: seedId, name: seedId, plantedAt: Date())
         plantsByIndex[index] = newPlant
 
         // Create initial stage immediately
         refreshPlantVisuals()
         pushWidgetSnapshot()
-        print("🌱 Planted strawberry at \(index)")
+
+        if isOnboardingMode {
+            onTutorialPlantPlaced?()
+        }
+
+        print("🌱 Planted \(seedId) at \(index)")
     }
 
     func handleHarvest(at index: Int) {
+        if isOnboardingMode {
+            guard tutorialPhase == .harvest, index == tutorialPlotIndex else { return }
+        }
+
         guard let plant = plantsByIndex[index],
               let type = PlantCatalog.type(for: plant.plantTypeId)
         else { return }
@@ -692,10 +785,15 @@ final class GardenScene: SKScene {
         // Increment inventory (local + AppStore)
         inventory[type.harvestItemId, default: 0] += 1
         appStore?.addItem(type.harvestItemId)
+        onHarvestedItem?(type.harvestItemId, 1)
 
         // Remove plant
         plantsByIndex[index] = nil
         refreshPlantVisuals()
+
+        if isOnboardingMode {
+            onTutorialHarvested?()
+        }
 
         pushWidgetSnapshot()
         print("✅ Harvested \(type.harvestItemId). Inventory now: \(inventory)")
@@ -796,6 +894,33 @@ final class GardenScene: SKScene {
         spawnGift(gift)
         appStore?.receiveGift(gift)
         print("\u{1F381} Spawned test gift")
+    }
+
+    // MARK: - Growth Helpers
+
+    private func growthStage(for plant: PlantInstance, type: PlantType, now: Date) -> Int {
+        let elapsed = now.timeIntervalSince(plant.plantedAt) * growthAcceleration
+        var accumulated: TimeInterval = 0
+
+        for (index, duration) in type.stageDurations.enumerated() {
+            accumulated += duration
+            if elapsed < accumulated {
+                return index
+            }
+        }
+        return max(0, type.spriteNames.count - 1)
+    }
+
+    private func isPlantMature(_ plant: PlantInstance, type: PlantType, now: Date) -> Bool {
+        let elapsed = now.timeIntervalSince(plant.plantedAt) * growthAcceleration
+        return elapsed >= type.totalGrowTime
+    }
+
+    private func textureName(for plant: PlantInstance, type: PlantType, stage: Int) -> String {
+        if isOnboardingMode && plant.plantTypeId == PlantCatalog.tulip.id {
+            return stage == 0 ? "tulip_seed" : "tulip_plant"
+        }
+        return type.spriteNames[min(stage, max(0, type.spriteNames.count - 1))]
     }
 
     // MARK: - Helpers

@@ -129,8 +129,8 @@ enum GardenRenderer {
             // Disable interpolation for crisp pixel art
             cgCtx.interpolationQuality = .none
 
-            // Fill background with water color
-            UIColor(red: 156/255, green: 213/255, blue: 194/255, alpha: 1).setFill()
+            // Fill background with deep forest green
+            UIColor(red: 30/255, green: 65/255, blue: 14/255, alpha: 1).setFill()
             cgCtx.fill(CGRect(x: 0, y: 0, width: imgW, height: imgH))
 
             for row in 0..<rows {
@@ -145,8 +145,21 @@ enum GardenRenderer {
                     )
 
                     if tileType == .water {
-                        // Water tile
-                        UIImage(named: "tile_water_0")?.draw(in: rect)
+                        // Forest tile – fill with dark forest green (no sprite needed)
+                        let forestColors: [UIColor] = [
+                            UIColor(red: 28/255, green: 62/255, blue: 12/255, alpha: 1),
+                            UIColor(red: 32/255, green: 70/255, blue: 15/255, alpha: 1),
+                            UIColor(red: 25/255, green: 57/255, blue: 11/255, alpha: 1),
+                            UIColor(red: 30/255, green: 67/255, blue: 13/255, alpha: 1),
+                        ]
+                        let fIdx = (col * 3 + row * 7) % forestColors.count
+                        forestColors[fIdx].setFill()
+                        cgCtx.fill(rect)
+                        // Tree canopy overlay for widget snapshot
+                        let treeHash = (col * 17 + row * 11 + (col + row) * 3) % 10
+                        if treeHash < 7 {
+                            UIImage(named: "tile_bush_0")?.draw(in: rect)
+                        }
                     } else {
                         // Land tile: grass autotile base
                         let grassName = grassTextureName(index: index, baseTiles: baseTiles, cols: cols, rows: rows)

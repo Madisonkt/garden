@@ -12,23 +12,27 @@ struct RootView: View {
     @EnvironmentObject var gardenStore: GardenStore
 
     var body: some View {
-        Group {
-            switch appStore.route {
-            case .onboarding:
-                OnboardingView()
-            case .createGarden:
-                CreateGardenView()
-            case .joinGarden:
-                JoinGardenView()
-            case .pairing:
-                PairingView()
-            case .main:
-                MainGameView()
+        ZStack {
+            Color(red: 30/255, green: 65/255, blue: 14/255)
+                .ignoresSafeArea()
+
+            Group {
+                switch appStore.route {
+                case .onboarding:
+                    OnboardingView()
+                case .createGarden:
+                    CreateGardenView()
+                case .joinGarden:
+                    JoinGardenView()
+                case .pairing:
+                    PairingView()
+                case .main:
+                    MainGameView()
+                }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.easeInOut(duration: 0.25), value: appStore.route)
-        .background(Color(red: 156/255, green: 213/255, blue: 194/255))
-        .ignoresSafeArea()
     }
 }
 

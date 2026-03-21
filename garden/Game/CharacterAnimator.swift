@@ -72,9 +72,7 @@ final class CharacterAnimator {
         let tex = SKTexture(imageNamed: firstName)
         tex.filteringMode = .nearest
         let node = SKSpriteNode(texture: tex)
-        // Characters are 48×48 source on 16×16 tiles = 3× ratio
-        let sz = GardenGrid.tileSize * 2.5
-        node.size = CGSize(width: sz, height: sz)
+        node.size = GardenGrid.spriteSize(pixelWidth: 48, pixelHeight: 48)
         node.position = position
         node.zPosition = zPosition
         node.name = name

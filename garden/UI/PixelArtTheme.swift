@@ -20,8 +20,8 @@ enum SLColor {
     static let dark    = Color(red: 170/255, green: 121/255, blue: 89/255)
     /// Shadow – deepest outline / drop shadow
     static let shadow  = Color(red: 144/255, green: 98/255, blue: 93/255)
-    /// Water teal – background
-    static let water   = Color(red: 156/255, green: 213/255, blue: 194/255)
+    /// Forest green – background (replaces old water teal)
+    static let water   = Color(red: 30/255, green: 65/255, blue: 14/255)
     /// Dark text on panels
     static let text    = Color(red: 100/255, green: 70/255, blue: 55/255)
     /// Lighter text

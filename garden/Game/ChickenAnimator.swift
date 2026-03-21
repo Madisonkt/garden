@@ -42,16 +42,21 @@ final class ChickenAnimator {
 
     // MARK: - Init
 
+    /// Normalized rect for the bottom-right 16×16 quadrant of a 32×32 spritesheet.
+    /// SpriteKit texture coords have (0,0) at bottom-left of the image.
+    private static let subRect = CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5)
+
     init(col: Int, row: Int, zPosition: CGFloat = 2.5) {
         self.tileCol = col
         self.tileRow = row
 
-        let tex = SKTexture(imageNamed: "chicken_white_idle_down_0")
+        let sheet = SKTexture(imageNamed: "chicken_white_idle_down_0")
+        sheet.filteringMode = .nearest
+        let tex = SKTexture(rect: Self.subRect, in: sheet)
         tex.filteringMode = .nearest
 
-        let sz = GardenGrid.tileSize * 1.5
         let node = SKSpriteNode(texture: tex)
-        node.size = CGSize(width: sz, height: sz)
+        node.size = GardenGrid.spriteSize(pixelWidth: 16, pixelHeight: 16)
         node.zPosition = zPosition
         node.name = "chicken"
         self.sprite = node
@@ -81,7 +86,9 @@ final class ChickenAnimator {
 
     private func loadFrames(names: [String]) -> [SKTexture] {
         names.map { name in
-            let t = SKTexture(imageNamed: name)
+            let sheet = SKTexture(imageNamed: name)
+            sheet.filteringMode = .nearest
+            let t = SKTexture(rect: Self.subRect, in: sheet)
             t.filteringMode = .nearest
             return t
         }
