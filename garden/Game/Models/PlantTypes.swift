@@ -20,11 +20,11 @@ enum PlantCatalog {
         harvestItemId: "strawberry"
     )
 
-    static let carrot = PlantType(
-        id: "carrot",
+    static let corn = PlantType(
+        id: "corn",
         spriteNames: ["plant_carrot_0", "plant_carrot_1", "plant_carrot_2"],
         stageDurations: [10, 20, 30],
-        harvestItemId: "carrot"
+        harvestItemId: "corn"
     )
 
     static let tulip = PlantType(
@@ -37,7 +37,7 @@ enum PlantCatalog {
     static func type(for id: String) -> PlantType? {
         switch id {
         case strawberry.id: return strawberry
-        case carrot.id: return carrot
+        case corn.id: return corn
         case tulip.id: return tulip
         default: return nil
         }

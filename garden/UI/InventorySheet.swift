@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import SpriteKit
 
 struct InventorySheet: View {
     let inventory: [String: Int]
@@ -13,16 +14,6 @@ struct InventorySheet: View {
 
     private var sorted: [(key: String, value: Int)] {
         inventory.sorted { $0.key < $1.key }
-    }
-
-    private func sprite(for key: String) -> String {
-        switch key {
-        case let k where k.contains("strawberry"): return "plant_strawberry_2"
-        case let k where k.contains("carrot"):     return "plant_carrot_2"
-        case let k where k.contains("tulip"):      return "plant_tulip_2"
-        case let k where k.contains("bouquet"):    return "gift_present_0"
-        default: return "gift_present_0"
-        }
     }
 
     var body: some View {
@@ -46,9 +37,7 @@ struct InventorySheet: View {
                     VStack(spacing: 8) {
                         ForEach(sorted, id: \.key) { item in
                             HStack(spacing: 12) {
-                                Image(sprite(for: item.key))
-                                    .interpolation(.none)
-                                    .resizable()
+                                InventoryItemIcon(itemKey: item.key)
                                     .frame(width: 32, height: 32)
 
                                 Text(item.key.replacingOccurrences(of: "_", with: " ").capitalized)
@@ -81,6 +70,27 @@ struct InventorySheet: View {
     }
 }
 
+/// Renders an inventory item icon — tries PlantDef item texture, falls back to asset catalog.
+private struct InventoryItemIcon: View {
+    let itemKey: String
+
+    var body: some View {
+        if let def = PlantDef.find(itemKey) {
+            Image(decorative: def.itemTexture.cgImage(), scale: 1.0)
+                .interpolation(.none)
+                .resizable()
+        } else if itemKey.contains("bouquet") {
+            Image("gift_present_0")
+                .interpolation(.none)
+                .resizable()
+        } else {
+            Image("gift_present_0")
+                .interpolation(.none)
+                .resizable()
+        }
+    }
+}
+
 #Preview {
-    InventorySheet(inventory: ["strawberry_seed": 5, "carrot_seed": 3])
+    InventorySheet(inventory: ["tomato": 5, "corn": 3])
 }

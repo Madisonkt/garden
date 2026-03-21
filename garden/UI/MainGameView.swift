@@ -20,6 +20,10 @@ struct MainGameView: View {
     @State private var showTasks = false
     @State private var showInventory = false
     @State private var showCustomize = false
+    @State private var showPlantInfo = false
+    @State private var showDebugAtlas = false
+    @State private var inspectedPlantTypeId: String = ""
+    @State private var inspectedPlantedAt: Date = .distantPast
 
     // MARK: - Toast State
 
@@ -37,37 +41,43 @@ struct MainGameView: View {
 
     var body: some View {
         ZStack {
-            // Background – water teal
-            SLColor.water.ignoresSafeArea()
+            // MARK: Garden Scene – full-bleed behind safe area
+            SpriteView(scene: scene)
+                .ignoresSafeArea()
 
+            // MARK: UI Overlay – within safe area
             VStack(spacing: 0) {
                 // MARK: Top Bar
-                PixelPanel {
-                    PixelTopBar(
-                        gardenName: appStore.gardenName,
-                        isPaired: appStore.isPaired
-                    ) {
-                        // future: settings
+                HStack(spacing: 6) {
+                    PixelPanel {
+                        PixelTopBar(
+                            gardenName: appStore.gardenName,
+                            isPaired: appStore.isPaired
+                        ) {
+                            // future: settings
+                        }
+                    }
+
+                    // Debug atlas viewer
+                    Button { showDebugAtlas = true } label: {
+                        Image(systemName: "ladybug")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(SLColor.text)
+                            .frame(width: 36, height: 36)
+                            .background(SLColor.fill)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(SLColor.dark, lineWidth: 2))
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.top, 8)
+                .padding(.top, 4)
 
-                // MARK: Garden Scene
-                SpriteView(scene: scene)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(SLColor.dark, lineWidth: 2)
-                    )
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                Spacer()
 
                 // MARK: Bottom Action Bar
                 bottomBar
                     .padding(.horizontal, 8)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 4)
             }
 
             // MARK: - Toast Overlay
@@ -114,6 +124,18 @@ struct MainGameView: View {
                 }
                 showToastMessage(msg)
             }
+
+            // Growing plant tapped → show info sheet
+            scene.onPlantTapped = { typeId, plantedAt in
+                inspectedPlantTypeId = typeId
+                inspectedPlantedAt = plantedAt
+                showPlantInfo = true
+            }
+
+            // Harvest callback → show toast
+            scene.onHarvestedItem = { itemId, count in
+                showToastMessage("Harvested \(itemId.capitalized)!")
+            }
         }
         // MARK: Sheets
         .sheet(isPresented: $showSeeds) {
@@ -143,6 +165,16 @@ struct MainGameView: View {
         .sheet(isPresented: $showCustomize) {
             CustomizeSheet()
                 .presentationDetents([.medium])
+                .pixelSheetBackground()
+        }
+        .sheet(isPresented: $showPlantInfo) {
+            PlantInfoSheet(plantTypeId: inspectedPlantTypeId, plantedAt: inspectedPlantedAt)
+                .presentationDetents([.medium])
+                .pixelSheetBackground()
+        }
+        .sheet(isPresented: $showDebugAtlas) {
+            DebugAtlasSheet()
+                .presentationDetents([.large])
                 .pixelSheetBackground()
         }
     }

@@ -9,7 +9,18 @@ import Foundation
 import Combine
 
 /// Controls top-level navigation and holds lightweight session data.
+/// Key fields are persisted to UserDefaults so the player resumes where they left off.
 final class AppStore: ObservableObject {
+
+    // MARK: - Persistence Keys
+
+    private enum Keys {
+        static let hasCompletedOnboarding = "app_hasCompletedOnboarding"
+        static let gardenName = "app_gardenName"
+        static let inviteCode = "app_inviteCode"
+        static let partnerCode = "app_partnerCode"
+        static let inventory = "app_inventory"
+    }
 
     // MARK: - Onboarding
 
@@ -40,27 +51,37 @@ final class AppStore: ObservableObject {
 
     @Published var route: Route = .onboarding
     @Published var onboardingStep: OnboardingStep = .welcome
-    @Published var hasCompletedOnboarding: Bool = false
+    @Published var hasCompletedOnboarding: Bool = false {
+        didSet { UserDefaults.standard.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding) }
+    }
 
     // MARK: - Garden Metadata
 
-    @Published var gardenName: String = ""
-    @Published var inviteCode: String = ""
-    @Published var partnerCode: String = ""
+    @Published var gardenName: String = "" {
+        didSet { UserDefaults.standard.set(gardenName, forKey: Keys.gardenName) }
+    }
+    @Published var inviteCode: String = "" {
+        didSet { UserDefaults.standard.set(inviteCode, forKey: Keys.inviteCode) }
+    }
+    @Published var partnerCode: String = "" {
+        didSet { UserDefaults.standard.set(partnerCode, forKey: Keys.partnerCode) }
+    }
 
     // MARK: - Seed Selection
 
     /// Currently selected seed type id passed into GardenScene.
-    @Published var selectedSeedId: String = PlantCatalog.strawberry.id
+    @Published var selectedSeedId: String = PlantDef.tomato.rawValue
 
     // MARK: - Inventory
 
     /// Harvested items and crafted goods keyed by item id.
     @Published var inventory: [String: Int] = [
-        "strawberry_seed": 5,
-        "carrot_seed": 3,
+        "tomato_seed": 5,
+        "corn_seed": 3,
         "tulip_seed": 2
-    ]
+    ] {
+        didSet { saveInventory() }
+    }
 
     // MARK: - Gifts
 
@@ -69,6 +90,33 @@ final class AppStore: ObservableObject {
 
     /// Gifts the player has sent.
     @Published var sentGifts: [GiftInstance] = []
+
+    // MARK: - Init
+
+    init() {
+        let defaults = UserDefaults.standard
+
+        let completed = defaults.bool(forKey: Keys.hasCompletedOnboarding)
+        self.hasCompletedOnboarding = completed
+
+        if let name = defaults.string(forKey: Keys.gardenName) {
+            self.gardenName = name
+        }
+        if let code = defaults.string(forKey: Keys.inviteCode) {
+            self.inviteCode = code
+        }
+        if let partner = defaults.string(forKey: Keys.partnerCode) {
+            self.partnerCode = partner
+        }
+        if let savedInventory = defaults.dictionary(forKey: Keys.inventory) as? [String: Int] {
+            self.inventory = savedInventory
+        }
+
+        // Skip straight to the game if onboarding was already completed
+        if completed {
+            self.route = .main
+        }
+    }
 
     // MARK: - Inventory Helpers
 
@@ -147,5 +195,11 @@ final class AppStore: ObservableObject {
     func completeOnboarding() {
         hasCompletedOnboarding = true
         route = .main
+    }
+
+    // MARK: - Persistence Helpers
+
+    private func saveInventory() {
+        UserDefaults.standard.set(inventory, forKey: Keys.inventory)
     }
 }

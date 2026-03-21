@@ -37,6 +37,8 @@ final class GardenScene: SKScene {
     var onTutorialPlantReady: (() -> Void)?
     var onTutorialHarvested: (() -> Void)?
     var onHarvestedItem: ((String, Int) -> Void)?
+    /// Callback when tapping a still-growing plant (passes plantTypeId, plantedAt).
+    var onPlantTapped: ((String, Date) -> Void)?
 
     private var baseTiles: [BaseTile] = []
     private var characterIndex: Int = 0
@@ -64,18 +66,16 @@ final class GardenScene: SKScene {
 
 
 
-    // MARK: - Planting & Inventory (MVP)
+    // MARK: - Planting & Inventory
 
     /// The seed type currently selected by the player (set from SwiftUI).
-    private var selectedSeedId: String = PlantCatalog.strawberry.id
+    private var selectedSeedId: String = PlantDef.tomato.rawValue
 
-    private var plantsByIndex: [Int: PlantInstance] = [:]
+    /// Active plants keyed by tile index (new rendering engine).
+    private var plants: [Int: Plant] = [:]
     private var inventory: [String: Int] = [:]
 
-    /// One SKSpriteNode per planted tile index.
-    private var plantNodesByIndex: [Int: SKSpriteNode] = [:]
-
-    private var growthTimer: Timer?
+    private var lastUpdateTime: TimeInterval = 0
     private var hasInitializedScene = false
 
     // MARK: - Gifts (MVP)
@@ -85,6 +85,14 @@ final class GardenScene: SKScene {
 
     /// Default spawn location (row 2, col 7).
     private let defaultGiftIndex = 2 * GardenGrid.width + 8
+
+    // MARK: - Camera / Zoom
+
+    private let cameraNode = SKCameraNode()
+    private var cameraScale: CGFloat = 1.0
+    private let minCameraScale: CGFloat = 0.5   // 2× zoom in
+    private let maxCameraScale: CGFloat = 1.5   // zoom out to 1.5×
+    private var pinchStartScale: CGFloat = 1.0
 
     // MARK: - Node Layers
 
@@ -103,7 +111,6 @@ final class GardenScene: SKScene {
         view.shouldCullNonVisibleNodes = true
 
         guard !hasInitializedScene else {
-            refreshPlantVisuals()
             if !isOnboardingMode {
                 refreshGiftVisuals()
             }
@@ -129,25 +136,42 @@ final class GardenScene: SKScene {
 
         hasInitializedScene = true
 
+        // Camera
+        if cameraNode.parent == nil {
+            addChild(cameraNode)
+        }
+        camera = cameraNode
+        cameraNode.position = CGPoint(x: frame.midX, y: frame.midY)
+        cameraNode.setScale(cameraScale)
+
+        // Gestures
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        view.addGestureRecognizer(pinch)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(pan)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.require(toFail: pan)
+        view.addGestureRecognizer(tap)
+
         loadStarterLayout()
         buildGarden()
         if !isOnboardingMode {
             buildChickens()
-        }
-        startGrowthTimer()
-
-        if !isOnboardingMode {
-            spawnTestGift()        // for testing
+            restorePlantsFromState()
+            spawnTestGift()
             refreshGiftVisuals()
         }
-        refreshPlantVisuals()
 
         pushWidgetSnapshot()   // initial snapshot
     }
 
     func configureOnboarding(for step: AppStore.OnboardingStep) {
         isOnboardingMode = true
-        selectedSeedId = PlantCatalog.tulip.id
+        selectedSeedId = PlantDef.tulip.rawValue
 
         switch step {
         case .firstPlotReveal:
@@ -178,78 +202,151 @@ final class GardenScene: SKScene {
             refreshGiftVisuals()
         }
 
-        refreshPlantVisuals()
     }
 
     override func willMove(from view: SKView) {
         super.willMove(from: view)
-        growthTimer?.invalidate()
-        growthTimer = nil
         hasInitializedScene = false
     }
 
-    private func startGrowthTimer() {
-        growthTimer?.invalidate()
-        growthTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.refreshPlantVisuals()
+    // MARK: - Pinch to Zoom
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            pinchStartScale = cameraScale
+        case .changed:
+            // Pinch out (scale > 1) → zoom in → smaller camera scale
+            let newScale = (pinchStartScale / gesture.scale)
+                .clamped(to: minCameraScale...maxCameraScale)
+            cameraScale = newScale
+            cameraNode.setScale(cameraScale)
+            clampCameraPosition()
+        default:
+            break
         }
     }
 
-    /// Updates every plant sprite to reflect its current growth stage.
-    private func refreshPlantVisuals() {
-        let now = Date()
+    // MARK: - Pan to Scroll
 
-        for (index, plant) in plantsByIndex {
-            guard let type = PlantCatalog.type(for: plant.plantTypeId) else { continue }
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let view = self.view else { return }
 
-            let stage = growthStage(for: plant, type: type, now: now)
-            let textureName = textureName(for: plant, type: type, stage: stage)
+        let translation = gesture.translation(in: view)
+        // Convert screen-space drag to scene-space (invert Y, scale by camera zoom)
+        cameraNode.position.x -= translation.x * cameraScale
+        cameraNode.position.y += translation.y * cameraScale
+        gesture.setTranslation(.zero, in: view)
 
-            if let node = plantNodesByIndex[index] {
-                // Only swap texture if changed (cheap optimisation)
-                if node.texture?.description.contains(textureName) != true {
-                    let newTex = SKTexture(imageNamed: textureName)
-                    newTex.filteringMode = .nearest
-                    node.texture = newTex
+        clampCameraPosition()
+    }
+
+    /// Keep the camera within the tile map bounds (with a small margin).
+    private func clampCameraPosition() {
+        let margin: CGFloat = tileSize * 2
+        let mapWidth  = CGFloat(gridWidth)  * tileSize
+        let mapHeight = CGFloat(gridHeight) * tileSize
+        let mapMinX = frame.midX - mapWidth  / 2 - margin
+        let mapMaxX = frame.midX + mapWidth  / 2 + margin
+        let mapMinY = frame.midY - mapHeight / 2 - margin
+        let mapMaxY = frame.midY + mapHeight / 2 + margin
+
+        cameraNode.position.x = cameraNode.position.x.clamped(to: mapMinX...mapMaxX)
+        cameraNode.position.y = cameraNode.position.y.clamped(to: mapMinY...mapMaxY)
+    }
+
+    // MARK: - Tap (replaces touchesEnded)
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, let view = self.view else { return }
+
+        let viewPoint = gesture.location(in: view)
+        let location = convertPoint(fromView: viewPoint)
+        let nodesHere = nodes(at: location)
+
+        if !isOnboardingMode {
+            for node in nodesHere {
+                if let name = node.name, name.starts(with: "gift_"),
+                   let index = Int(name.replacingOccurrences(of: "gift_", with: "")) {
+                    handleGiftClaim(at: index)
+                    return
                 }
-            } else {
-                // Create node if missing
-                createPlantNode(at: index, textureName: textureName)
             }
         }
 
-        // Remove nodes for any plants that no longer exist
-        let existing = Set(plantNodesByIndex.keys)
-        let current  = Set(plantsByIndex.keys)
-        for removedIndex in existing.subtracting(current) {
-            plantNodesByIndex[removedIndex]?.removeFromParent()
-            plantNodesByIndex[removedIndex] = nil
+        for node in nodesHere {
+            if let name = node.name, name.starts(with: "plant_"),
+               let index = Int(name.replacingOccurrences(of: "plant_", with: "")) {
+                handlePlantTap(index: index)
+                return
+            }
         }
 
+        for node in nodesHere {
+            if let name = node.name, name.starts(with: "tile_"),
+               let index = Int(name.replacingOccurrences(of: "tile_", with: "")) {
+                handleTileTap(index: index)
+                return
+            }
+        }
+    }
+
+    // MARK: - Frame Update (Plant Growth)
+
+    override func update(_ currentTime: TimeInterval) {
+        super.update(currentTime)
+
+        // Calculate delta time (guard against first-frame spike)
+        let dt: TimeInterval
+        if lastUpdateTime == 0 {
+            dt = 0
+        } else {
+            dt = min(currentTime - lastUpdateTime, 0.5) * growthAcceleration
+        }
+        lastUpdateTime = currentTime
+
+        // Tick every plant
+        for (_, plant) in plants {
+            plant.update(deltaTime: dt)
+        }
+
+        // Onboarding: check if tutorial plant is mature
         if isOnboardingMode,
            tutorialPhase == .growth,
-           let plant = plantsByIndex[tutorialPlotIndex],
-           let type = PlantCatalog.type(for: plant.plantTypeId),
-           isPlantMature(plant, type: type, now: now),
+           let plant = plants[tutorialPlotIndex],
+           plant.isFullyGrown,
            !tutorialPlantReadyNotified {
             tutorialPlantReadyNotified = true
             onTutorialPlantReady?()
         }
     }
 
-    private func createPlantNode(at index: Int, textureName: String) {
-        let (x, y) = xy(index: index)
+    // MARK: - Plant Restoration
 
-        let tex = SKTexture(imageNamed: textureName)
-        tex.filteringMode = .nearest
-        let node = SKSpriteNode(texture: tex)
-        node.size = CGSize(width: tileSize, height: tileSize)
-        node.position = positionFor(x: x, y: y)
-        node.zPosition = 2
-        node.name = "plant_\(index)"
+    /// Restore Plant objects from the persisted GardenState on scene load.
+    private func restorePlantsFromState() {
+        let state = store.state
+        for (index, instance) in state.plantsByIndex {
+            guard let def = PlantDef.find(instance.plantTypeId) else { continue }
+            let pos = positionFor(xy: index)
+            let plant = Plant(type: def, tileIndex: index, position: pos, plantedAt: instance.plantedAt)
+            plants[index] = plant
+            plantLayer.addChild(plant.sprite)
+        }
+    }
 
-        plantLayer.addChild(node)
-        plantNodesByIndex[index] = node
+    /// Place a new Plant into the scene and persistence layer.
+    private func addPlant(_ def: PlantDef, at index: Int) {
+        let pos = positionFor(xy: index)
+        let plant = Plant(type: def, tileIndex: index, position: pos)
+        plants[index] = plant
+        plantLayer.addChild(plant.sprite)
+    }
+
+    /// Remove a plant from the scene.
+    private func removePlant(at index: Int) {
+        plants[index]?.sprite.removeFromParent()
+        plants[index] = nil
     }
 
     // MARK: - Gift Rendering
@@ -301,11 +398,10 @@ final class GardenScene: SKScene {
             baseTiles = Self.onboardingLayout()
             characterIndex = idx(x: 6, y: 6)
             partnerIndex = idx(x: 8, y: 6)
-            plantsByIndex = [:]
+            plants.values.forEach { $0.sprite.removeFromParent() }
+            plants.removeAll()
             giftsByIndex = [:]
             inventory = [:]
-            plantNodesByIndex.values.forEach { $0.removeFromParent() }
-            plantNodesByIndex.removeAll()
             giftNodesByIndex.values.forEach { $0.removeFromParent() }
             giftNodesByIndex.removeAll()
             return
@@ -611,45 +707,8 @@ final class GardenScene: SKScene {
         return positionFor(x: x, y: y)
     }
 
-    // MARK: - Touch Handling
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first else { return }
-        let location = touch.location(in: self)
-        let nodesHere = nodes(at: location)
-
-        if !isOnboardingMode {
-            // 1️⃣ Gift tap (highest priority)
-            for node in nodesHere {
-                if let name = node.name, name.starts(with: "gift_") {
-                    if let index = Int(name.replacingOccurrences(of: "gift_", with: "")) {
-                        handleGiftClaim(at: index)
-                        return
-                    }
-                }
-            }
-        }
-
-        // 2️⃣ Plant tap
-        for node in nodesHere {
-            if let name = node.name, name.starts(with: "plant_") {
-                if let index = Int(name.replacingOccurrences(of: "plant_", with: "")) {
-                    handlePlantTap(index: index)
-                    return
-                }
-            }
-        }
-
-        // 3️⃣ Tile tap
-        for node in nodesHere {
-            if let name = node.name,
-               name.starts(with: "tile_"),
-               let index = Int(name.replacingOccurrences(of: "tile_", with: "")) {
-                handleTileTap(index: index)
-                return
-            }
-        }
-    }
+    // NOTE: Touch handling moved to UITapGestureRecognizer (handleTap) to
+    // cleanly distinguish taps from pan/pinch gestures.
 
     private func handlePlantTap(index: Int) {
         if isOnboardingMode {
@@ -658,16 +717,12 @@ final class GardenScene: SKScene {
             else { return }
         }
 
-        guard let plant = plantsByIndex[index],
-              let type = PlantCatalog.type(for: plant.plantTypeId)
-        else { return }
+        guard let plant = plants[index] else { return }
 
-        let now = Date()
-        if isPlantMature(plant, type: type, now: now) {
+        if plant.isFullyGrown {
             handleHarvest(at: index)
         } else {
-            // Optional: show a tiny "still growing" feedback later
-            print("⏳ Still growing at \(index)")
+            onPlantTapped?(plant.type.rawValue, plant.plantedAt)
         }
     }
 
@@ -733,7 +788,7 @@ final class GardenScene: SKScene {
     /// Update the currently selected seed type.
     func setSelectedSeed(id: String) {
         if isOnboardingMode {
-            selectedSeedId = PlantCatalog.tulip.id
+            selectedSeedId = PlantDef.tulip.rawValue
             return
         }
         selectedSeedId = id
@@ -748,29 +803,30 @@ final class GardenScene: SKScene {
 
         guard baseTiles[index] == .soil else { return }
 
-        // If already planted, do nothing (tap plant node to harvest later)
-        guard plantsByIndex[index] == nil else { return }
+        // If already planted, do nothing
+        guard plants[index] == nil else { return }
 
-        // Plant whatever seed is currently selected
-        let seedId: String
+        // Resolve plant def from selected seed
+        let def: PlantDef
         if isOnboardingMode {
-            seedId = PlantCatalog.tulip.id
+            def = .tulip
         } else {
-            seedId = PlantCatalog.type(for: selectedSeedId) != nil ? selectedSeedId : PlantCatalog.strawberry.id
+            def = PlantDef.find(selectedSeedId) ?? .tomato
         }
 
-        let newPlant = PlantInstance(plantTypeId: seedId, name: seedId, plantedAt: Date())
-        plantsByIndex[index] = newPlant
+        addPlant(def, at: index)
 
-        // Create initial stage immediately
-        refreshPlantVisuals()
+        // Persist
+        if let plant = plants[index] {
+            store.plant(plant.toInstance(), at: index)
+        }
         pushWidgetSnapshot()
 
         if isOnboardingMode {
             onTutorialPlantPlaced?()
         }
 
-        print("🌱 Planted \(seedId) at \(index)")
+        print("🌱 Planted \(def.rawValue) at \(index)")
     }
 
     func handleHarvest(at index: Int) {
@@ -778,25 +834,24 @@ final class GardenScene: SKScene {
             guard tutorialPhase == .harvest, index == tutorialPlotIndex else { return }
         }
 
-        guard let plant = plantsByIndex[index],
-              let type = PlantCatalog.type(for: plant.plantTypeId)
-        else { return }
+        guard let plant = plants[index] else { return }
 
         // Increment inventory (local + AppStore)
-        inventory[type.harvestItemId, default: 0] += 1
-        appStore?.addItem(type.harvestItemId)
-        onHarvestedItem?(type.harvestItemId, 1)
+        let harvestId = plant.type.harvestItemId
+        inventory[harvestId, default: 0] += 1
+        appStore?.addItem(harvestId)
+        onHarvestedItem?(harvestId, 1)
 
         // Remove plant
-        plantsByIndex[index] = nil
-        refreshPlantVisuals()
+        removePlant(at: index)
+        store.removePlant(at: index)
 
         if isOnboardingMode {
             onTutorialHarvested?()
         }
 
         pushWidgetSnapshot()
-        print("✅ Harvested \(type.harvestItemId). Inventory now: \(inventory)")
+        print("✅ Harvested \(harvestId). Inventory now: \(inventory)")
     }
 
     func handleGiftClaim(at index: Int) {
@@ -854,9 +909,14 @@ final class GardenScene: SKScene {
     // MARK: - Widget Snapshot
 
     private func pushWidgetSnapshot() {
+        // Convert Plant objects to PlantInstance for the renderer
+        var instancesByIndex: [Int: PlantInstance] = [:]
+        for (index, plant) in plants {
+            instancesByIndex[index] = plant.toInstance()
+        }
         GardenRenderer.writeSnapshot(
             baseTiles: baseTiles,
-            plantsByIndex: plantsByIndex,
+            plantsByIndex: instancesByIndex,
             giftsByIndex: giftsByIndex,
             characterIndex: characterIndex,
             partnerIndex: partnerIndex,
@@ -896,33 +956,6 @@ final class GardenScene: SKScene {
         print("\u{1F381} Spawned test gift")
     }
 
-    // MARK: - Growth Helpers
-
-    private func growthStage(for plant: PlantInstance, type: PlantType, now: Date) -> Int {
-        let elapsed = now.timeIntervalSince(plant.plantedAt) * growthAcceleration
-        var accumulated: TimeInterval = 0
-
-        for (index, duration) in type.stageDurations.enumerated() {
-            accumulated += duration
-            if elapsed < accumulated {
-                return index
-            }
-        }
-        return max(0, type.spriteNames.count - 1)
-    }
-
-    private func isPlantMature(_ plant: PlantInstance, type: PlantType, now: Date) -> Bool {
-        let elapsed = now.timeIntervalSince(plant.plantedAt) * growthAcceleration
-        return elapsed >= type.totalGrowTime
-    }
-
-    private func textureName(for plant: PlantInstance, type: PlantType, stage: Int) -> String {
-        if isOnboardingMode && plant.plantTypeId == PlantCatalog.tulip.id {
-            return stage == 0 ? "tulip_seed" : "tulip_plant"
-        }
-        return type.spriteNames[min(stage, max(0, type.spriteNames.count - 1))]
-    }
-
     // MARK: - Helpers
 
     private func positionFor(x: Int, y: Int) -> CGPoint {
@@ -957,5 +990,13 @@ final class GardenScene: SKScene {
 
     private func xy(index: Int) -> (x: Int, y: Int) {
         (index % gridWidth, index / gridWidth)
+    }
+}
+
+// MARK: - Comparable Clamping
+
+private extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self {
+        min(max(self, range.lowerBound), range.upperBound)
     }
 }

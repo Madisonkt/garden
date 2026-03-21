@@ -47,7 +47,7 @@ enum BaseTile: String, Codable, CaseIterable {
 /// A plant placed on a specific tile.
 struct PlantInstance: Codable, Identifiable {
     let id: UUID
-    /// Key into PlantCatalog (e.g. "strawberry").
+    /// Key into PlantDef (e.g. "tomato").
     var plantTypeId: String
     /// Display name (e.g. "Sunflower", "Rose").
     var name: String

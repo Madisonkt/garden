@@ -60,7 +60,7 @@ struct OnboardingView: View {
         .onAppear {
             scene.store = gardenStore
             scene.appStore = appStore
-            appStore.selectedSeedId = PlantCatalog.tulip.id
+            appStore.selectedSeedId = PlantDef.tulip.rawValue
             attachSceneCallbacksIfNeeded()
             applySceneConfiguration(for: appStore.onboardingStep)
 

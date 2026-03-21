@@ -177,10 +177,12 @@ enum GardenRenderer {
 
                     // Draw plant if present
                     if let plant = plantsByIndex[index],
-                       let plantType = PlantCatalog.type(for: plant.plantTypeId) {
-                        let stage = growthStageIndex(plantedAt: plant.plantedAt, now: Date(), type: plantType)
-                        let plantName = plantType.spriteNames[stage]
-                        UIImage(named: plantName)?.draw(in: rect)
+                       let def = PlantDef.find(plant.plantTypeId) {
+                        let elapsed = Date().timeIntervalSince(plant.plantedAt)
+                        let stage = min(Int(elapsed / def.growthInterval), def.stageCount - 1)
+                        let tex = def.stages[stage]
+                        let uiImage = UIImage(cgImage: tex.cgImage())
+                        uiImage.draw(in: rect)
                     }
 
                     // Draw gift if present
